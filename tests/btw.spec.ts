@@ -222,4 +222,28 @@ describe('handler behavior', () => {
     await h.invoke('q')
     expect(dispose).toHaveBeenCalledTimes(1)
   })
+
+  it('never disposes while the child result is still pending (regression: parallel dispose killed the turn)', async () => {
+    let settleResult!: (value: { output: Array<{ type: string, text: string }>, stopReason: string }) => void
+    const result = new Promise<{ output: Array<{ type: string, text: string }>, stopReason: string }>(resolve => {
+      settleResult = resolve
+    })
+    const dispose = vi.fn(() => Promise.resolve())
+    const h = mount({
+      start: async (provider, request) => {
+        h.starts.push({ provider, request })
+        return { id: 's1', localAgent: undefined, result, dispose } as unknown as SubagentRun
+      },
+    })
+    const pending = h.invoke('q')
+    // Let every pending microtask drain: dispose must not have run while the
+    // child's result is unsettled, or the real child's turn is killed.
+    await new Promise<void>(resolve => setTimeout(resolve, 20))
+    expect(dispose).not.toHaveBeenCalled()
+    settleResult({ output: [{ type: 'text', text: 'late answer' }], stopReason: 'completed' })
+    const out = await pending
+    expect(out.kind).toBe('success')
+    if (out.kind === 'success') expect(out.text).toBe('late answer')
+    expect(dispose).toHaveBeenCalledTimes(1)
+  })
 })

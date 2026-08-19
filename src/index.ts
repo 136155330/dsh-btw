@@ -67,26 +67,29 @@ function withPartial(message: string, output: readonly ContentBlock[]): string {
 }
 
 /**
- * Run one `/btw` invocation to completion: await the child's result, always
- * dispose it, and settle into a direct UI result.
+ * Run one `/btw` invocation to completion: await the child's result **first**,
+ * and only after it settles dispose the child.
  *
- * The settlement follows the harness foreground-run pattern: result and
- * disposal are awaited with `allSettled` so a dispose failure is never
- * swallowed by a successful (or failed) answer.
+ * Disposal is strictly ordered after result settlement: `dispose()` cancels
+ * remaining child work, so running it concurrently with a pending result
+ * kills the turn before it starts (the upstream `settleForegroundRun`
+ * pattern — result awaited, then disposal, each failure surfaced rather than
+ * swallowed).
  */
 async function runBtw(run: SubagentRun): Promise<CommandResult> {
-  const [execution, disposal] = await Promise.allSettled([
-    run.result.then((result) => {
-      if (result.stopReason !== 'completed') {
-        const message = `the side question ${stopReasonWording(result.stopReason)}.`
-        throw new Error(withPartial(message, result.output))
-      }
-      const text = extractText(result.output)
-      if (text === undefined) throw new Error('the side question produced no text')
-      return text
-    }),
-    run.dispose(),
-  ])
+  let execution: PromiseSettledResult<string>
+  try {
+    execution = { status: 'fulfilled', value: await settleAnswer(run) }
+  } catch (error) {
+    execution = { status: 'rejected', reason: error }
+  }
+  let disposal: PromiseSettledResult<void>
+  try {
+    await run.dispose()
+    disposal = { status: 'fulfilled', value: undefined }
+  } catch (error) {
+    disposal = { status: 'rejected', reason: error }
+  }
   if (execution.status === 'rejected') {
     const disposeNote = disposal.status === 'rejected'
       ? ` Dispose also failed: ${errorMessage(disposal.reason)}.`
@@ -97,6 +100,18 @@ async function runBtw(run: SubagentRun): Promise<CommandResult> {
     return { kind: 'error', text: `/btw answered but the child dispose failed: ${errorMessage(disposal.reason)}` }
   }
   return { kind: 'success', text: execution.value }
+}
+
+/** Extract the visible answer from a child result, mapping failures to errors. */
+async function settleAnswer(run: SubagentRun): Promise<string> {
+  const result = await run.result
+  if (result.stopReason !== 'completed') {
+    const message = `the side question ${stopReasonWording(result.stopReason)}.`
+    throw new Error(withPartial(message, result.output))
+  }
+  const text = extractText(result.output)
+  if (text === undefined) throw new Error('the side question produced no text')
+  return text
 }
 
 /**
