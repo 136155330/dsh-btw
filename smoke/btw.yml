@@ -1,0 +1,6 @@
+# Smoke overlay: boot the web profile with dsh-btw loaded from a checkout.
+# Replace the path below with this repository's absolute path on your machine,
+# then run:  dsh --profile web --patch ./smoke/btw.yml
+- insert:
+    - id: btw
+      name: '/absolute/path/to/dsh-btw/src/index.ts'
